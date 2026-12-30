@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CastFlow Receiver</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #fff;
+    }
+    #stage {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      background: #000;
+    }
+    #screenCanvas {
+      max-width: 100vw;
+      max-height: 100vh;
+      object-fit: contain;
+      display: none;
+    }
+    #statusOverlay {
+      text-align: center;
+      padding: 24px 36px;
+      border-radius: 16px;
+      background: rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(8px);
+    }
+    #statusOverlay h1 {
+      font-size: 36px;
+      margin-bottom: 12px;
+      letter-spacing: 1px;
+    }
+    #statusText {
+      font-size: 20px;
+      color: #b0c4de;
+    }
+    #fpsBadge {
+      position: fixed;
+      top: 12px;
+      right: 16px;
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.35);
+      pointer-events: none;
+    }
+  </style>
+  <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="screenCanvas"></canvas>
+    <div id="statusOverlay">
+      <h1>CastFlow</h1>
+      <div id="statusText">等待 iPhone 開始螢幕廣播...</div>
+    </div>
+    <div id="fpsBadge"></div>
+  </div>
+
+  <script>
+    (function () {
+      const NAMESPACE = 'urn:x-cast:com.castflow.mirror';
+      const canvas = document.getElementById('screenCanvas');
+      const ctx = canvas.getContext('2d');
+      const overlay = document.getElementById('statusOverlay');
+      const statusText = document.getElementById('statusText');
+      const fpsBadge = document.getElementById('fpsBadge');
+
+      let running = false;
+      let frameBaseUrl = '';
+      let seq = 0;
+      let framesInWindow = 0;
+      let lastFpsTime = performance.now();
+      let errorCount = 0;
+
+      function startMirror(url) {
+        frameBaseUrl = url;
+        running = true;
+        errorCount = 0;
+        statusText.textContent = '正在連線至 iPhone 畫面...';
+        fetchNextFrame();
+      }
+
+      function stopMirror() {
+        running = false;
+        canvas.style.display = 'none';
+        overlay.style.display = 'block';
+        statusText.textContent = '螢幕廣播已停止';
+        fpsBadge.textContent = '';
+      }
+
+      function fetchNextFrame() {
+        if (!running || !frameBaseUrl) return;
+        seq += 1;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+
+        img.onload = function () {
+          if (!running) return;
+          errorCount = 0;
+          if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+            canvas.width = img.naturalWidth;
+            canvas.height = img.naturalHeight;
+          }
+          ctx.drawImage(img, 0, 0);
+          if (canvas.style.display === 'none') {
+            canvas.style.display = 'block';
+            overlay.style.display = 'none';
+          }
+
+          framesInWindow += 1;
+          const now = performance.now();
+          if (now - lastFpsTime >= 1000) {
+            const fps = Math.round((framesInWindow * 1000) / (now - lastFpsTime));
+            fpsBadge.textContent = fps + ' FPS';
+            framesInWindow = 0;
+            lastFpsTime = now;
+          }
+
+          // Schedule next frame immediately on next paint
+          requestAnimationFrame(fetchNextFrame);
+        };
+
+        img.onerror = function () {
+          if (!running) return;
+          errorCount += 1;
+          const retryDelay = Math.min(1000, 100 * errorCount);
+          setTimeout(fetchNextFrame, retryDelay);
+        };
+
+        const sep = frameBaseUrl.includes('?') ? '&' : '?';
+        img.src = frameBaseUrl + sep + 'n=' + seq;
+      }
+
+      // Initialize Google Cast CAF Receiver
+      if (window.cast && cast.framework) {
+        const context = cast.framework.CastReceiverContext.getInstance();
+        context.addCustomMessageListener(NAMESPACE, function (event) {
+          const data = event.data;
+          if (!data || typeof data !== 'object') return;
+          if (data.type === 'START_MIRROR' && data.frameUrl) {
+            startMirror(data.frameUrl);
+          } else if (data.type === 'STOP_MIRROR') {
+            stopMirror();
+          }
+        });
+
+        const options = new cast.framework.CastReceiverOptions();
+        options.disableIdleTimeout = true;
+        context.start(options);
+      } else {
+        // Fallback for local browser testing (?testUrl=http://...)
+        const params = new URLSearchParams(window.location.search);
+        const testUrl = params.get('testUrl');
+        if (testUrl) {
+          startMirror(testUrl);
+        }
+      }
+    })();
+  </script>
+</body>
+</html>
